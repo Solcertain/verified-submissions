@@ -40,6 +40,9 @@ export const SENSOR_SCRIPT = String.raw`(function () {
 
   function isText(el) {
     if (!el || !el.tagName) return false;
+    // The SMS code box comes after the lead is submitted; pasting a code there is
+    // not how the form was filled.
+    if ((el.getAttribute("autocomplete") || "") === "one-time-code") return false;
     if (el.tagName === "TEXTAREA") return true;
     if (el.tagName !== "INPUT") return false;
     return /^(text|email|tel|number|search|url|password|)$/i.test(el.getAttribute("type") || "");
@@ -47,7 +50,7 @@ export const SENSOR_SCRIPT = String.raw`(function () {
   function keyOf(el) { return String(el.name || el.id || el.getAttribute("type") || "field").slice(0, 40); }
   function field(el) {
     var k = keyOf(el);
-    if (!fields[k]) fields[k] = { n: k, k: 0, d: 0, p: 0, pc: 0, dr: 0, ik: 0, iu: 0, ic: 0, ia: 0, iv: [], ft: null, lt: null, lk: null, fo: 0, fm: 0, fs: null, ev: 0 };
+    if (!fields[k]) fields[k] = { n: k, k: 0, d: 0, p: 0, pc: 0, dr: 0, ik: 0, iu: 0, ic: 0, ia: 0, iv: [], ft: null, lt: null, lk: null, fo: 0, fm: 0, fs: null, ev: 0, len: 0, w: 0 };
     return fields[k];
   }
   function on(target, type, fn, opts) { target.addEventListener(type, fn, opts || true); }
@@ -77,6 +80,7 @@ export const SENSOR_SCRIPT = String.raw`(function () {
     if (!isText(el)) return;
     var f = field(el), type = e.inputType || "", keyed = now() - lastKeyAt < 150;
     f.ev++;
+    remember(f, el);
     if (type === "insertFromPaste" || type === "insertFromDrop") return; // counted by paste/drop
     if (type === "insertCompositionText") { f.ic++; return; }
     if (type === "" || type === "insertReplacementText") { if (keyed) f.ik++; else f.ia++; return; }
@@ -95,6 +99,7 @@ export const SENSOR_SCRIPT = String.raw`(function () {
   on(document, "focusout", function (e) {
     if (!isText(e.target)) return;
     var f = field(e.target);
+    remember(f, e.target);
     if (f.fs !== null) { f.fm += now() - f.fs; f.fs = null; }
   });
   on(document, "pointermove", function () { var t = now(); if (t - lastPointer > 100) { session.pm++; lastPointer = t; } }, { passive: true, capture: true });
@@ -106,24 +111,37 @@ export const SENSOR_SCRIPT = String.raw`(function () {
     for (var i = 0; i < els.length; i++) if (isText(els[i])) out.push(els[i]);
     return out;
   }
+  // Multi-step forms remove earlier steps' fields from the page, so each field's
+  // length and word count are kept as it changes, not only read at the end.
+  function remember(f, el) { var v = el.value || ""; f.len = v.length; f.w = words(v); }
   function words(v) { var m = String(v).trim().match(/\S+/g); return m ? m.length : 0; }
 
   function summary(final) {
-    var t = now(), list = [], els = textFields(), seen = {};
-    for (var i = 0; i < els.length; i++) {
-      var el = els[i], k = keyOf(el), v = el.value || "";
-      if (k === fieldName || seen[k]) continue;
-      seen[k] = 1;
-      var f = fields[k];
+    var t = now(), list = [], els = textFields(), seen = {}, k, f;
+    function row(k, f, len, w) {
       var open = f && f.fs !== null ? t - f.fs : 0;
-      list.push({
-        n: k, len: v.length, w: words(v),
+      return {
+        n: k, len: len, w: w,
         k: f ? f.k : 0, d: f ? f.d : 0, p: f ? f.p : 0, pc: f ? f.pc : 0, dr: f ? f.dr : 0,
         ik: f ? f.ik : 0, iu: f ? f.iu : 0, ic: f ? f.ic : 0, ia: f ? f.ia : 0,
         iv: f ? f.iv : [], ft: f && f.ft !== null ? Math.round(f.ft - t0) : null,
         lt: f && f.lt !== null ? Math.round(f.lt - t0) : null,
         fo: f ? f.fo : 0, fm: f ? Math.round(f.fm + open) : 0, ev: f ? f.ev : 0
-      });
+      };
+    }
+    // Fields on the page now, read directly (this is what catches a value set by script).
+    for (var i = 0; i < els.length; i++) {
+      var v = els[i].value || "";
+      k = keyOf(els[i]);
+      if (k === fieldName || seen[k]) continue;
+      seen[k] = 1;
+      list.push(row(k, fields[k], v.length, words(v)));
+    }
+    // Fields from earlier steps that are no longer on the page.
+    for (k in fields) {
+      if (!Object.prototype.hasOwnProperty.call(fields, k) || seen[k] || k === fieldName) continue;
+      f = fields[k];
+      list.push(row(k, f, f.len, f.w));
     }
     var nav = navigator, scr = window.screen || {};
     var tz = null;
