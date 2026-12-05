@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("../services/submission_store.js", () => ({
   save_submission: vi.fn(async () => ({ id: "analysis-123" })),
@@ -26,7 +26,7 @@ vi.mock("../sensor/store.js", () => ({
 import express, { type Express } from "express";
 import request from "supertest";
 import router from "../routes/index.js";
-import { claim_certificate } from "../services/trustedform_client.js";
+import { claim_certificate, INSIGHTS_PROPERTIES } from "../services/trustedform_client.js";
 import { save_submission } from "../services/submission_store.js";
 import { claim_sensor_session, save_sensor_report } from "../sensor/store.js";
 import { extract_features } from "../services/feature_extractor.js";
@@ -373,7 +373,22 @@ describe("sensor endpoints", () => {
 const CERT = `https://cert.trustedform.com/${"b".repeat(40)}`;
 const SID = "0f0e8f8a-6b4e-4c7e-9e1a-1d2c3b4a5f60";
 
+function usable() {
+  return { reused: false, session: { reports: 2, final: true, reported_at: new Date(), features_json: summarize(HUMAN) } };
+}
+// The insights properties sent on the n-th claim; undefined becomes [] (none bought).
+function claim_props(n: number): readonly string[] {
+  const opts = (claim_certificate as ReturnType<typeof vi.fn>).mock.calls[n]![2];
+  return opts?.insights_properties ?? INSIGHTS_PROPERTIES;
+}
+function stored() {
+  return (save_submission as ReturnType<typeof vi.fn>).mock.calls[0]![0].score_json;
+}
+
 describe("pre-ping with a sensor session", () => {
+  afterEach(() => {
+    delete process.env["SENSOR_SCORING"];
+  });
   beforeEach(() => {
     (claim_certificate as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
@@ -423,6 +438,82 @@ describe("pre-ping with a sensor session", () => {
     expect(res.body.vs_score).toBe(98);
     const stored = (save_submission as ReturnType<typeof vi.fn>).mock.calls[0]![0].score_json;
     expect(stored.sensor).toEqual({ session_id: SID, found: false });
+  });
+
+  it("asks TrustedForm for every Insights property while SENSOR_SCORING is off", async () => {
+    (claim_sensor_session as ReturnType<typeof vi.fn>).mockResolvedValueOnce(usable());
+    await request(makeApp()).post("/api/leadprosper/pre-ping").send({ trustedform_cert_url: CERT, vs_sensor_id: SID });
+    expect(claim_props(0)).toEqual(INSIGHTS_PROPERTIES);
+    expect(stored().scoring_source).toBe("trustedform");
+  });
+
+  it("partial: buys only typing and the bot check, takes device/IP/page/age from the sensor", async () => {
+    process.env["SENSOR_SCORING"] = "partial";
+    (claim_sensor_session as ReturnType<typeof vi.fn>).mockResolvedValueOnce(usable());
+    const res = await request(makeApp())
+      .post("/api/leadprosper/pre-ping")
+      .send({ trustedform_cert_url: CERT, vs_sensor_id: SID });
+    expect(res.status).toBe(200);
+    expect([...claim_props(0)].sort()).toEqual(
+      ["bot_detected", "form_input_kpm", "form_input_method", "form_input_wpm", "seconds_on_page"].sort(),
+    );
+    expect(stored().scoring_source).toBe("sensor_partial");
+    const features = (save_submission as ReturnType<typeof vi.fn>).mock.calls[0]![0].parsed_submission_json.features;
+    expect(features.form_input_kpm).toBe(120); // still Insights
+    expect(features.geo_state).toBe(summarize(HUMAN).geo_state); // from the sensor
+  });
+
+  it("full: buys no Insights properties and scores a person as approved on the sensor", async () => {
+    process.env["SENSOR_SCORING"] = "full";
+    (claim_certificate as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true,
+      status_code: 200,
+      data: { insights: { scans: { found: [], not_found: [] } }, verify: { result: { success: true } } },
+      error: null,
+    });
+    (claim_sensor_session as ReturnType<typeof vi.fn>).mockResolvedValueOnce(usable());
+    const res = await request(makeApp())
+      .post("/api/leadprosper/pre-ping")
+      .send({ trustedform_cert_url: CERT, vs_sensor_id: SID });
+    expect(claim_props(0)).toEqual([]);
+    expect(stored().scoring_source).toBe("sensor_full");
+    expect(stored().status).toBe("approved");
+    expect(res.body.vs_score).toBeGreaterThanOrEqual(80);
+  });
+
+  it("falls back to Insights when the session is unusable: not final, reused, or missing", async () => {
+    process.env["SENSOR_SCORING"] = "full";
+    const cases = [
+      { ...usable(), session: { ...usable().session, final: false } },
+      { ...usable(), reused: true },
+      null,
+    ];
+    for (const [i, c] of cases.entries()) {
+      (claim_sensor_session as ReturnType<typeof vi.fn>).mockResolvedValueOnce(c);
+      await request(makeApp()).post("/api/leadprosper/pre-ping").send({ trustedform_cert_url: CERT, vs_sensor_id: SID });
+      expect(claim_props(i)).toEqual(INSIGHTS_PROPERTIES);
+      expect((save_submission as ReturnType<typeof vi.fn>).mock.calls[i]![0].score_json.scoring_source).toBe("trustedform");
+    }
+  });
+
+  it("retries with every property when TrustedForm refuses a reduced claim", async () => {
+    process.env["SENSOR_SCORING"] = "full";
+    (claim_certificate as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: false,
+      status_code: 400,
+      data: {},
+      error: "No valid products detected",
+    });
+    (claim_sensor_session as ReturnType<typeof vi.fn>).mockResolvedValueOnce(usable());
+    const res = await request(makeApp())
+      .post("/api/leadprosper/pre-ping")
+      .send({ trustedform_cert_url: CERT, vs_sensor_id: SID });
+    expect(res.status).toBe(200);
+    expect(claim_certificate).toHaveBeenCalledTimes(2);
+    expect(claim_props(0)).toEqual([]);
+    expect(claim_props(1)).toEqual(INSIGHTS_PROPERTIES);
+    expect(stored().scoring_source).toBe("trustedform");
+    expect(res.body.vs_score).toBe(98);
   });
 
   it("does nothing without a sensor id", async () => {

@@ -40,6 +40,23 @@ describe("claim_certificate request", () => {
     expect(sent.insights.scans.required.length).toBeGreaterThan(0);
   });
 
+  it("buys only the properties asked for, and none at all while keeping the scan", async () => {
+    const bodies: Record<string, any>[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: { body: string }) => {
+      bodies.push(JSON.parse(init.body));
+      return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => ({}), text: async () => "" };
+    });
+    const url = `https://cert.trustedform.com/${"c".repeat(40)}`;
+
+    await claim_certificate(url, "k", { insights_properties: ["bot_detected", "form_input_kpm"] });
+    await claim_certificate(url, "k", { insights_properties: [] });
+
+    expect(bodies[0]!.insights.properties).toEqual(["bot_detected", "form_input_kpm"]);
+    expect(bodies[1]!.insights.properties).toBeUndefined();
+    expect(bodies[1]!.insights.scans.required.length).toBeGreaterThan(0);
+    expect(bodies[1]!.verify).toBeDefined();
+  });
+
   it("authenticates with the key passed for this call, and refuses without one", async () => {
     let auth = "";
     vi.stubGlobal("fetch", async (_url: string, init: { headers: Record<string, string> }) => {

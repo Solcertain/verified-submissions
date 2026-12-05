@@ -6,7 +6,8 @@ IP and geo). The basic TrustedForm certificate stays: buyers want it as
 independent consent evidence, and consent verification still comes from it.
 
 Status: **shadow**. The sensor is scored side by side with Insights and changes
-no lead's verdict until the comparison has been reviewed.
+no lead's verdict until the comparison has been reviewed and `SENSOR_SCORING`
+is turned on (see "Cutting over").
 
 ## How it works
 
@@ -61,14 +62,35 @@ with their gaps. No field value reached the report.
 4. Lead Prosper: add `"vs_sensor_id": "{{vs_sensor_id}}"` to the pre-ping body
    and make sure the campaign stores the field.
 
-## Cutting over (later, on the user's go)
+## Cutting over: `SENSOR_SCORING`
 
-Exit criteria for the shadow period: sensor session on ≥98% of own-form leads;
-sensor kpm/wpm within ±15% of TrustedForm's on ≥90% of leads (or a stable,
-explainable ratio to recalibrate thresholds against); no confirmed fraud that
-Insights caught and the sensor missed. Then: score from `sensor_only_features`,
-drop the Insights properties from the claim (the test pinning the 9 properties
-changes with it), keep Insights for partner forms that lack the sensor.
+The switch is written and deployed **off**. Set the Vercel env var
+`SENSOR_SCORING` and redeploy to change it:
+
+| Value | Insights bought per lead with a usable session | Behaviour scored from |
+|---|---|---|
+| `off` (default) | all 9 | Insights; sensor in shadow only |
+| `partial` | 5: bot_detected, form_input_method, form_input_kpm, form_input_wpm, seconds_on_page | Insights typing; sensor device, IP/geo, page, certificate age |
+| `full` | none (claim, consent verify and consent text scan kept) | sensor only |
+
+A session is usable when it exists, no other certificate claimed it first, the
+browser sent its submit-time report (`final`), and it saw a filled field. Any
+other lead (no `vs_sensor_id`, partner forms, a broken session) is claimed with
+all 9 properties and scored as before. If TrustedForm answers 400 to a reduced
+claim, the claim is repeated with all 9, so a lead is never lost to the switch.
+Every stored score says which path it took in `score_json.scoring_source`
+(`trustedform`, `sensor_partial`, `sensor_full`); `score_json.sensor` keeps the
+side-by-side record either way.
+
+Exit criteria before `partial`: sensor session on ≥98% of own-form leads.
+Before `full`: also sensor kpm/wpm within ±15% of TrustedForm's on ≥90% of
+leads (or a stable ratio to recalibrate against), and no confirmed fraud that
+Insights caught and the sensor missed. Under `full` bot_detected is gone, so
+fewer signals agree and confidence reads lower on otherwise clean leads.
+
+Before `full`, check with ActiveProspect whether the consent text scan (sent
+under `insights.scans`) is billed as Insights on its own. If it is, decide
+whether `consent_terms_missing` is worth that price.
 
 ## Limits
 

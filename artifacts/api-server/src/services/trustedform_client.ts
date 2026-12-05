@@ -16,7 +16,7 @@ const REQUEST_TIMEOUT_MS = 5_000;
 // Dropped 2026-10-17 because nothing scored them: is_framed, browser, ip,
 // domain, created_at, expires_at. A future network check (datacenter IPs) can
 // use the ip_address Lead Prosper already sends, or re-add ip here.
-const INSIGHTS_PROPERTIES = [
+export const INSIGHTS_PROPERTIES = [
   "bot_detected", // bot_check
   "form_input_method", // input_method, superhuman_typing, synthetic_typing
   "form_input_kpm", // superhuman_typing, synthetic_typing
@@ -76,6 +76,12 @@ function build_scan_terms(extra?: string[]): string[] {
   return [...seen];
 }
 
+function build_insights_params(options: ClaimOptions): Record<string, unknown> {
+  const properties = options.insights_properties ?? INSIGHTS_PROPERTIES;
+  const scans = { required: build_scan_terms(options.scan_terms) };
+  return properties.length > 0 ? { properties, scans } : { scans };
+}
+
 interface TrustedFormFetchResponse {
   headers: { get(name: string): string | null };
   json(): Promise<unknown>;
@@ -127,6 +133,10 @@ export interface ClaimOptions {
   // global list produces false failures on every campaign it was not written
   // for. Scanned IN ADDITION to the diagnostic defaults.
   scan_terms?: string[];
+  // Insights properties to buy for this claim. Default: all of
+  // INSIGHTS_PROPERTIES. Fewer when our own sensor supplies the rest (see
+  // sensor/scoring_mode.ts); an empty list buys none and keeps only the scan.
+  insights_properties?: readonly string[];
 }
 
 // api_key is the ActiveProspect key of the customer the lead belongs to, passed
@@ -173,10 +183,7 @@ export async function claim_certificate(
       // v4 selects products via operation keys in the body; without one the API
       // answers 400 "No valid products detected".
       body: JSON.stringify({
-        insights: {
-          properties: INSIGHTS_PROPERTIES,
-          scans: { required: build_scan_terms(options.scan_terms) },
-        },
+        insights: build_insights_params(options),
         verify: build_verify_params(options.advertiser_name),
       }),
       signal: controller.signal,

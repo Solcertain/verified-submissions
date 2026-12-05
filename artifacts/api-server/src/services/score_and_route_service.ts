@@ -31,9 +31,17 @@ import {
 import type { CustomerContext } from "./customer_store.js";
 import { record_usage } from "./usage.js";
 import { certificate_id_from_url } from "./leadprosper_flat_fields.js";
+import { logger } from "../lib/logger.js";
 import { claim_sensor_session } from "../sensor/store.js";
 import { build_sensor_shadow, read_sensor_id, type SensorShadow } from "../sensor/shadow.js";
-import type { SensorFeatures } from "../sensor/features.js";
+import { sensor_only_features, type SensorFeatures } from "../sensor/features.js";
+import {
+  insights_properties_for,
+  scoring_source,
+  sensor_scoring_mode,
+  with_sensor_environment,
+  type ScoringSource,
+} from "../sensor/scoring_mode.js";
 
 // Flat snapshot of a normalized submission, used both in API responses and
 // when persisting to the lead_submissions table.
@@ -222,10 +230,26 @@ export async function scoreAndRouteLead(
       ? (input.raw_payload["advertiser_name"] as string)
       : undefined;
 
-  const claim_result = await claim_certificate(certificate_url, input.activeprospect_key, {
-    advertiser_name,
-    scan_terms: consent_terms,
+  // Our own behaviour sensor, when the form carried it. Looked up before the
+  // claim because, with SENSOR_SCORING on, a usable session means buying fewer
+  // Insights properties (see sensor/scoring_mode.ts and docs/SENSOR.md). With it
+  // off the sensor is scored side by side only.
+  const sensor_id = read_sensor_id(input.raw_payload);
+  const sensor_session = sensor_id ? await claim_sensor_session(sensor_id, certificate_url) : null;
+  let source: ScoringSource = scoring_source(sensor_scoring_mode(), sensor_session);
+
+  const claim_options = { advertiser_name, scan_terms: consent_terms };
+  let claim_result = await claim_certificate(certificate_url, input.activeprospect_key, {
+    ...claim_options,
+    insights_properties: insights_properties_for(source),
   });
+  // A 400 means TrustedForm refused the request shape and claimed nothing, so
+  // asking again with the full set is safe and the lead is never lost to it.
+  if (!claim_result.ok && claim_result.status_code === 400 && source !== "trustedform") {
+    logger.warn({ source, url: certificate_url }, "reduced Insights claim refused; retrying with all properties");
+    source = "trustedform";
+    claim_result = await claim_certificate(certificate_url, input.activeprospect_key, claim_options);
+  }
 
   if (!claim_result.ok) {
     return {
@@ -239,7 +263,15 @@ export async function scoreAndRouteLead(
   // Behavioural features come straight off the v4 insights/verify response.
   // The legacy parse below still feeds the old scoring path; see
   // docs/TRUSTEDFORM_FEATURE_MAP.md for why that model cannot be fed by the API.
-  const features = extract_features(claim_result.data);
+  const tf_features = extract_features(claim_result.data);
+  const now = new Date();
+  const sensor_features = sensor_session ? (sensor_session.session.features_json as SensorFeatures) : undefined;
+  const features =
+    source === "sensor_full" && sensor_session && sensor_features
+      ? sensor_only_features(tf_features, sensor_features, sensor_session.session.reported_at, now)
+      : source === "sensor_partial" && sensor_session && sensor_features
+        ? with_sensor_environment(tf_features, sensor_features, sensor_session.session.reported_at, now)
+        : tf_features;
 
   // Parse → infer → normalize → score.
   let parsed_lead;
@@ -259,21 +291,18 @@ export async function scoreAndRouteLead(
   // legacy event-log score is still computed and stored, for comparison only.
   const legacy_score = score_lead(normalized);
 
-  // Our own behaviour sensor, when the form carried it. Its checks run in
-  // shadow and it is scored side by side with Insights; neither changes this
-  // lead's verdict (see src/sensor and docs/SENSOR.md).
-  const sensor_id = read_sensor_id(input.raw_payload);
-  const sensor_session = sensor_id ? await claim_sensor_session(sensor_id, certificate_url) : null;
+  // The sensor's own checks stay in shadow whichever source scored the lead.
   const score_options = {
     required_consent_terms: consent_terms,
     landing_page_url,
     lead,
     prior_submissions,
-    sensor: sensor_session ? (sensor_session.session.features_json as SensorFeatures) : undefined,
+    sensor: sensor_features,
   };
   const authenticity = score_authenticity(features, score_options);
+  // The side-by-side record compares against what TrustedForm returned.
   const sensor_shadow: SensorShadow | undefined = sensor_id
-    ? build_sensor_shadow(sensor_id, sensor_session, features, score_options, new Date())
+    ? build_sensor_shadow(sensor_id, sensor_session, tf_features, score_options, now)
     : undefined;
   const score = to_score_result(authenticity, legacy_score.metrics);
 
@@ -360,6 +389,8 @@ export async function scoreAndRouteLead(
       // What shadow checks would have reported, kept so a candidate check can
       // be measured against this lead's outcome later.
       shadow_findings: authenticity.shadow_findings,
+      // Where the behaviour behind this score came from.
+      scoring_source: source,
       ...(sensor_shadow ? { sensor: sensor_shadow } : {}),
       legacy: legacy_score,
     } as unknown as Record<string, unknown>,
