@@ -8,6 +8,7 @@ import {
   index,
   uniqueIndex,
   integer,
+  boolean,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
@@ -168,3 +169,27 @@ export const leadOutcomesTable = pgTable(
 
 export type LeadOutcome = typeof leadOutcomesTable.$inferSelect;
 export type InsertLeadOutcome = typeof leadOutcomesTable.$inferInsert;
+
+// First-party behaviour sensor sessions (migration 0006). Mirrored in
+// artifacts/api-server/src/sensor/store.ts.
+export const sensorSessionsTable = pgTable(
+  "sensor_sessions",
+  {
+    id: uuid("id").primaryKey(),
+    started_at: timestamp("started_at", { withTimezone: true }).notNull(),
+    reported_at: timestamp("reported_at", { withTimezone: true }).defaultNow().notNull(),
+    reports: integer("reports").notNull().default(1),
+    final: boolean("final").notNull().default(false),
+    origin: text("origin"),
+    ip: text("ip"),
+    user_agent: text("user_agent"),
+    features_json: jsonb("features_json").notNull(),
+    payload_json: jsonb("payload_json").notNull(),
+    certificate_url: text("certificate_url"),
+    claimed_at: timestamp("claimed_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("sensor_sessions_reported_at_idx").on(table.reported_at),
+    index("sensor_sessions_certificate_url_idx").on(table.certificate_url),
+  ],
+);

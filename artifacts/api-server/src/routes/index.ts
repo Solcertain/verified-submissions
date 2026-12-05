@@ -11,6 +11,7 @@ import v1Router from "./v1.js";
 import billingRouter from "./billing.js";
 import adminRouter from "./admin.js";
 import portalRouter from "./portal.js";
+import sensorRouter from "./sensor.js";
 
 const router: IRouter = Router();
 
@@ -26,5 +27,6 @@ router.use(v1Router);
 router.use(billingRouter);
 router.use(adminRouter);
 router.use(portalRouter);
+router.use(sensorRouter);
 
 export default router;

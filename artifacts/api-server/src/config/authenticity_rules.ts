@@ -110,6 +110,21 @@ export const PHONE_UNVERIFIED = 5;
 export const REPEAT_SUBMISSION = 10;
 export const REPEAT_WINDOW_DAYS = 90;
 
+// --- First-party sensor (shadow) ---
+// Checks over our own behaviour sensor (src/sensor). All run in shadow until
+// the side-by-side period against TrustedForm Insights is reviewed; these are
+// the costs promotion would apply. See docs/SENSOR.md.
+export const SENSOR_VALUE_WITHOUT_KEYS = 40; // same weight as synthetic_typing
+export const SENSOR_UNTRUSTED_EVENTS = 25;
+export const SENSOR_ROBOTIC_RHYTHM = 20;
+// A person's key gaps vary by well over a third of their mean; a timer's do not.
+export const SENSOR_RHYTHM_MAX_CV = 0.15;
+export const SENSOR_RHYTHM_MIN_INTERVALS = 20;
+export const SENSOR_WEBDRIVER = 30;
+export const SENSOR_CLOCK_MISMATCH = 20;
+export const SENSOR_CLOCK_TOLERANCE_SECONDS = 30;
+export const SENSOR_NO_POINTER = 10;
+
 // --- Certificate integrity ---
 // A certificate presented for a different lead than the one that first claimed
 // it, or captured on a different site than the lead's landing page, does not

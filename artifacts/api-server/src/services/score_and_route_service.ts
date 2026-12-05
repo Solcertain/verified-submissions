@@ -31,6 +31,9 @@ import {
 import type { CustomerContext } from "./customer_store.js";
 import { record_usage } from "./usage.js";
 import { certificate_id_from_url } from "./leadprosper_flat_fields.js";
+import { claim_sensor_session } from "../sensor/store.js";
+import { build_sensor_shadow, read_sensor_id, type SensorShadow } from "../sensor/shadow.js";
+import type { SensorFeatures } from "../sensor/features.js";
 
 // Flat snapshot of a normalized submission, used both in API responses and
 // when persisting to the lead_submissions table.
@@ -255,12 +258,23 @@ export async function scoreAndRouteLead(
   // Lead Prosper response all decide on the current authenticity model. The
   // legacy event-log score is still computed and stored, for comparison only.
   const legacy_score = score_lead(normalized);
-  const authenticity = score_authenticity(features, {
+
+  // Our own behaviour sensor, when the form carried it. Its checks run in
+  // shadow and it is scored side by side with Insights; neither changes this
+  // lead's verdict (see src/sensor and docs/SENSOR.md).
+  const sensor_id = read_sensor_id(input.raw_payload);
+  const sensor_session = sensor_id ? await claim_sensor_session(sensor_id, certificate_url) : null;
+  const score_options = {
     required_consent_terms: consent_terms,
     landing_page_url,
     lead,
     prior_submissions,
-  });
+    sensor: sensor_session ? (sensor_session.session.features_json as SensorFeatures) : undefined,
+  };
+  const authenticity = score_authenticity(features, score_options);
+  const sensor_shadow: SensorShadow | undefined = sensor_id
+    ? build_sensor_shadow(sensor_id, sensor_session, features, score_options, new Date())
+    : undefined;
   const score = to_score_result(authenticity, legacy_score.metrics);
 
   // Route. The Sheets review queue and the outbound webhook are Solcertain's
@@ -346,6 +360,7 @@ export async function scoreAndRouteLead(
       // What shadow checks would have reported, kept so a candidate check can
       // be measured against this lead's outcome later.
       shadow_findings: authenticity.shadow_findings,
+      ...(sensor_shadow ? { sensor: sensor_shadow } : {}),
       legacy: legacy_score,
     } as unknown as Record<string, unknown>,
     status: score.status,

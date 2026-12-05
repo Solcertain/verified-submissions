@@ -1,5 +1,6 @@
 import type { BehaviouralFeatures } from "./feature_extractor.js";
 import type { LeadFields } from "./lead_fields.js";
+import type { SensorFeatures } from "../sensor/features.js";
 import * as R from "../config/authenticity_rules.js";
 import { DETECTORS } from "../detectors/registry.js";
 import type { Detector, ShadowFinding } from "../detectors/types.js";
@@ -106,6 +107,9 @@ export interface ScoreOptions {
   // Other leads for this customer with the same phone or email in the repeat
   // window, looked up before scoring (see submission_store.find_prior_submissions).
   prior_submissions?: { count: number; days_since_last: number };
+  // What our own behaviour sensor measured on this lead's form, when the lead
+  // arrived with a sensor session (see src/sensor).
+  sensor?: SensorFeatures;
 }
 
 export function score_authenticity(
