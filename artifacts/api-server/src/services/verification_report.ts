@@ -23,6 +23,12 @@ export interface ReportSubmission {
   // Stored before scores were kept in the current format; rescored from its
   // stored features under the current model for this report.
   rescored?: boolean;
+  // First-party behaviour-sensor shadow coverage for this lead, read from
+  // score_json.sensor. `present` = the lead carried a vs_sensor_id; `found` =
+  // the scorer located the session; `usable` = found, not reused, final, and at
+  // least one field filled (the sensor_usable test). Read-only — it only sizes
+  // the coverage numbers used to decide when SENSOR_SCORING can turn on.
+  sensor?: { present: boolean; found: boolean; usable: boolean } | null;
 }
 
 export interface ReportOutcome {
@@ -58,6 +64,12 @@ const BANDS: [string, number, number][] = [
 ];
 
 const VERIFICATION_RETURNS = new Set(["fraud", "contact_invalid", "consent_dispute"]);
+
+// Origins the first-party sensor runs on (the SENSOR_ALLOWED_ORIGINS default,
+// normalised the same way report sources are — no leading www). Used only to
+// size the own-form denominator for sensor coverage; partner forms carry no
+// sensor and are excluded from that percentage.
+const SENSOR_SOURCES = new Set(["solarenergynerds.com"]);
 
 function count<T>(items: T[], key: (t: T) => string | null | undefined): Record<string, number> {
   const out: Record<string, number> = {};
@@ -115,6 +127,20 @@ export interface VerificationReport {
   };
   // Leads the engine held back, for a person to look at. Ids only.
   held_back: { id: string; score: number | null; status: string | null; flags: string[] }[];
+  // First-party behaviour-sensor coverage, read-only. The cutover to
+  // SENSOR_SCORING=partial needs a usable sensor session on >=98% of own-form
+  // leads, which `coverage_pct_own_form` measures. Partner-source leads have no
+  // sensor, so they are excluded from that percentage (but counted in the
+  // whole-book `coverage_pct_all` for context).
+  sensor: {
+    own_form_leads: number; // current-model leads from a sensor-capable origin
+    own_form_with_usable_session: number; // of those, how many have a usable session
+    coverage_pct_own_form: number | null; // the >=98% cutover metric (null if no own-form leads)
+    with_session_id: number; // current-model leads that carried a vs_sensor_id (any source)
+    session_found: number; // of those, sessions the scorer located
+    usable: number; // usable sessions across all current-model leads (any source)
+    coverage_pct_all: number; // usable / current-model leads
+  };
   markdown: string;
 }
 
@@ -158,6 +184,20 @@ export function build_report(
 
   const confirmed = confirmed_cases(current, by_analysis);
 
+  // First-party sensor coverage (read-only). Own-form leads are the cutover
+  // denominator; partner-source leads carry no sensor and are left out of it.
+  const own_form = current.filter((s) => SENSOR_SOURCES.has(s.source));
+  const own_form_usable = own_form.filter((s) => s.sensor?.usable).length;
+  const sensor = {
+    own_form_leads: own_form.length,
+    own_form_with_usable_session: own_form_usable,
+    coverage_pct_own_form: own_form.length === 0 ? null : Math.round((100 * own_form_usable) / own_form.length),
+    with_session_id: current.filter((s) => s.sensor?.present).length,
+    session_found: current.filter((s) => s.sensor?.found).length,
+    usable: current.filter((s) => s.sensor?.usable).length,
+    coverage_pct_all: current.length === 0 ? 0 : Math.round((100 * current.filter((s) => s.sensor?.usable).length) / current.length),
+  };
+
   const days = Math.max(1, Math.round((period.end.getTime() - period.start.getTime()) / 86_400_000));
 
   const report: Omit<VerificationReport, "markdown"> = {
@@ -194,6 +234,7 @@ export function build_report(
       cases: confirmed,
     },
     held_back,
+    sensor,
   };
 
   return { ...report, markdown: to_markdown(report) };
@@ -315,6 +356,7 @@ function table(rows: [string, string | number][], head: [string, string]): strin
 
 function to_markdown(r: Omit<VerificationReport, "markdown">): string {
   const L = r.leads;
+  const S = r.sensor;
   const approved = L.by_status["approved"] ?? 0;
   const review = L.by_status["review"] ?? 0;
   const reject = L.by_status["reject"] ?? 0;
@@ -350,6 +392,10 @@ Each flag, and why it matters:
 ${table(flag_rows, ["Finding", "Leads"])}
 ## Checks being measured (shadow — no effect on any lead yet)
 ${table(shadow_rows, ["Finding", "Leads"])}
+## First-party sensor coverage (shadow)
+- Usable sensor session on **${S.own_form_with_usable_session} of ${S.own_form_leads} own-form leads (${pct(S.own_form_with_usable_session, S.own_form_leads)})** — the cutover to \`SENSOR_SCORING=partial\` wants ≥98%.
+- ${S.with_session_id} leads carried a sensor id; ${S.session_found} sessions were found; ${S.usable} usable across all ${L.current_model} scored leads (${S.coverage_pct_all}%).
+
 ## What happened afterwards
 - ${r.outcomes.linked_leads} leads have a recorded outcome: ${r.outcomes.sold} sold, ${r.outcomes.unsold} unsold, ${r.outcomes.returned} returned.
 

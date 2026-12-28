@@ -130,3 +130,41 @@ describe("confirmed leads", () => {
     expect(empty.markdown).not.toContain("Confirmed fraud:");
   });
 });
+
+describe("sensor coverage", () => {
+  const subs = [
+    sub({ id: "s1", sensor: { present: true, found: true, usable: true } }), // own-form, usable
+    sub({ id: "s2", sensor: { present: true, found: true, usable: false } }), // own-form, found but not usable
+    sub({ id: "s3", sensor: { present: false, found: false, usable: false } }), // own-form, no session id
+    sub({ id: "s4", source: "google", sensor: { present: true, found: true, usable: true } }), // partner, usable
+    sub({ id: "s5" }), // own-form, no sensor block at all
+    sub({ id: "legacy", model_version: null }), // excluded (not current model)
+  ];
+  const r = build_report(subs, [], period);
+
+  it("measures usable sessions against own-form leads only", () => {
+    // own-form current leads: s1, s2, s3, s5 (s4 is google, legacy is excluded)
+    expect(r.sensor.own_form_leads).toBe(4);
+    expect(r.sensor.own_form_with_usable_session).toBe(1); // only s1
+    expect(r.sensor.coverage_pct_own_form).toBe(25);
+  });
+
+  it("reports whole-book session counts across all sources", () => {
+    expect(r.sensor.with_session_id).toBe(3); // s1, s2, s4
+    expect(r.sensor.session_found).toBe(3); // s1, s2, s4
+    expect(r.sensor.usable).toBe(2); // s1, s4
+    expect(r.sensor.coverage_pct_all).toBe(40); // 2 of 5 current-model leads
+  });
+
+  it("returns null coverage when there are no own-form leads", () => {
+    const none = build_report([sub({ id: "g", source: "google" })], [], period);
+    expect(none.sensor.own_form_leads).toBe(0);
+    expect(none.sensor.coverage_pct_own_form).toBeNull();
+  });
+
+  it("writes the coverage section into the report", () => {
+    expect(r.markdown).toContain("First-party sensor coverage");
+    expect(r.markdown).toContain("1 of 4 own-form leads (25%)");
+    expect(r.markdown).toContain("SENSOR_SCORING=partial");
+  });
+});
