@@ -28,6 +28,21 @@ function host(url: unknown): string | null {
   }
 }
 
+// score_json.sensor is the sensor shadow block (src/sensor/shadow.ts): absent
+// when the lead carried no vs_sensor_id, { found: false } when the id resolved
+// to nothing, else the located session. "usable" mirrors sensor_usable: found,
+// not reused by another cert, final report sent, and at least one field filled.
+function read_sensor_coverage(raw: unknown): ReportSubmission["sensor"] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const found = o["found"] === true;
+  const reused = o["reused"] === true;
+  const final = o["final"] === true;
+  const feats = o["features"] as Record<string, unknown> | null | undefined;
+  const filled = Number(feats?.["filled_fields"] ?? 0);
+  return { present: true, found, usable: found && !reused && final && filled > 0 };
+}
+
 // customer_id limits the report to one customer's leads; omitted (Solcertain's
 // own internal view) it covers everyone.
 export async function load_report_rows(
@@ -44,6 +59,7 @@ export async function load_report_rows(
            score_json->'consent'->>'verdict' as consent_verdict,
            score_json->'risk_flags' as risk_flags,
            score_json->'shadow_findings' as shadow_findings,
+           score_json->'sensor' as sensor,
            raw_payload_json->>'lead_source' as lead_source,
            parsed_submission_json->'features'->>'page_url' as page_url,
            parsed_submission_json->'features'->>'is_mobile' as is_mobile,
@@ -56,6 +72,7 @@ export async function load_report_rows(
     const shadow = Array.isArray(r["shadow_findings"]) ? (r["shadow_findings"] as { flag?: string }[]) : [];
     const source = (typeof r["lead_source"] === "string" && r["lead_source"]) || host(r["page_url"]) || "unknown";
     const is_mobile = r["is_mobile"] == null ? null : r["is_mobile"] === "true";
+    const sensor = read_sensor_coverage(r["sensor"]);
 
     // Rows stored before 2026-10-17 hold the legacy score, though the lead
     // was scored by the insights model at the time. Their features are
@@ -77,6 +94,7 @@ export async function load_report_rows(
         is_mobile,
         certificate_id: (r["certificate_id"] as string) ?? null,
         rescored: true,
+        sensor,
       };
     }
     return {
@@ -93,6 +111,7 @@ export async function load_report_rows(
       is_mobile,
       certificate_id: (r["certificate_id"] as string) ?? null,
       rescored: false,
+      sensor,
     };
   });
 
